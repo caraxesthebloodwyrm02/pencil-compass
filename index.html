@@ -1,0 +1,561 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Blocks every network request, so pasted code cannot leave this page. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>geometrybox</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #faf8f4; --panel: #ffffff; --ink: #23211d; --soft: #69645a; --edge: #d9d3c7;
+    --likely: #b3400f; --check: #1f6f78; --mark: #ffd9b8; --mark-ink: #5c1f00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1b1a18; --panel: #252320; --ink: #ece7dd; --soft: #aaa396; --edge: #423e37;
+      --likely: #ff9d66; --check: #7cc8d0; --mark: #6b3410; --mark-ink: #ffe6d3;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, "Segoe UI", sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { margin: 0; font-size: 26px; }
+  h2 { margin: 32px 0 8px; font-size: 18px; }
+  p { margin: 6px 0; }
+  .soft { color: var(--soft); }
+  textarea, pre { font: 14px/20px Consolas, "Cascadia Mono", Menlo, monospace; tab-size: 4; }
+  textarea {
+    display: block; width: 100%; height: 260px; margin: 12px 0; padding: 12px; resize: vertical;
+    white-space: pre; overflow: auto; background: var(--panel); color: var(--ink);
+    border: 1px solid var(--edge); border-radius: 8px;
+  }
+  button {
+    font: inherit; padding: 6px 14px; cursor: pointer; background: var(--panel); color: var(--ink);
+    border: 1px solid var(--edge); border-radius: 8px;
+  }
+  button:hover { border-color: var(--soft); }
+  :focus-visible { outline: 2px solid var(--check); outline-offset: 2px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  #summary { margin-top: 24px; font-size: 18px; font-weight: 600; }
+  .hit { margin: 12px 0; padding: 14px 16px; background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; }
+  .hit .level { font-weight: 600; color: var(--check); }
+  .hit.likely .level { color: var(--likely); }
+  .hit pre { margin: 10px 0; padding: 8px 10px; overflow-x: auto; background: var(--bg); border-radius: 6px; }
+  .hit label { display: inline-flex; gap: 6px; align-items: center; }
+  mark { background: var(--mark); color: var(--mark-ink); border-radius: 3px; padding: 1px 3px; }
+  code { font-family: Consolas, "Cascadia Mono", Menlo, monospace; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>geometrybox</h1>
+  <p>Paste code that should work but doesn't. This finds characters that look right and aren't, and ones you can't see at all.</p>
+  <p class="soft">Everything stays on this page. Nothing is sent anywhere, and your original is never changed.</p>
+
+  <textarea id="source" spellcheck="false" autocomplete="off" aria-label="Your code" placeholder="Paste your code here, or drop a file"></textarea>
+  <div class="row">
+    <button id="open" type="button">Open a file</button>
+    <button id="example" type="button">Try an example</button>
+    <button id="clear" type="button">Clear</button>
+    <input id="file" type="file" hidden>
+  </div>
+
+  <p id="summary" role="status"></p>
+  <p id="detail" class="soft"></p>
+  <div id="hits"></div>
+
+  <section id="fixed" hidden>
+    <h2>Fixed copy</h2>
+    <p id="fixedNote" class="soft"></p>
+    <textarea id="copy" readonly spellcheck="false" aria-label="Fixed copy of your code"></textarea>
+    <div class="row">
+      <button id="copyButton" type="button">Copy it</button>
+      <span id="copied" class="soft" role="status"></span>
+    </div>
+  </section>
+</main>
+
+<script>
+"use strict";
+
+// Special characters are written as \u escapes throughout, so this file passes its own check.
+
+const LIKELY = "likely";
+const CHECK = "check";
+const MOST_SHOWN = 200;
+const BIGGEST_FILE = 2 * 1024 * 1024;
+
+const FROM_APPS = "Word processors, chat apps and websites swap these in. Code only understands the plain one.";
+
+const QUOTES = {
+  "\u2018": "'", "\u2019": "'", "\u201b": "'", "\u2032": "'", "\u02bc": "'",
+  "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u201f": '"', "\u2033": '"',
+};
+
+const DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212";
+
+// Punctuation that passes for a plain keyboard character.
+const TWINS = {
+  "\u037e": [";", "a Greek question mark"],
+  "\u01c3": ["!", "a letter that looks like an exclamation mark"],
+  "\u2024": [".", "a dot that isn't a full stop"],
+  "\u2044": ["/", "a fraction slash"],
+  "\u2215": ["/", "a division slash"],
+  "\u2217": ["*", "a maths asterisk"],
+  "\u2223": ["|", "a maths bar"],
+  "\u2236": [":", "a ratio sign"],
+  "\ua789": [":", "a letter that looks like a colon"],
+};
+
+// Letters from other alphabets that look the same as an English one.
+const LOOKALIKE = new Map();
+function addLookalikes(alphabet, foreign, english) {
+  [...foreign].forEach((letter, i) => LOOKALIKE.set(letter, { alphabet, english: english[i] }));
+}
+addLookalikes("Cyrillic",
+  "\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0501\u04bb\u051b\u051d\u04cf",
+  "aeopcyxijsdhqwl");
+addLookalikes("Cyrillic",
+  "\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0423\u0425\u0406\u0408\u0405",
+  "ABEKMHOPCTYXIJS");
+addLookalikes("Greek",
+  "\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7\u03bf",
+  "ABEZHIKMNOPTYXo");
+addLookalikes("phonetic", "\u0251\u0261", "ag");
+
+const RIGHT_TO_LEFT = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}]/u;
+const EAST_ASIAN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}]/u;
+const NO_WORD_SPACES = /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const PLAIN_ALPHABETS = /[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}]/u;
+const LETTER = /[\p{L}\p{M}]/u;
+const EMOJI = /\p{Extended_Pictographic}/u;
+const EMOJI_PART = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f]/u;
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u115f\u1160\u3164\uffa0\u2800\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+
+function charBefore(line, at) {
+  if (at <= 0) return "";
+  const low = line.charCodeAt(at - 1);
+  const isPair = low >= 0xdc00 && low <= 0xdfff && at > 1;
+  return line.slice(at - (isPair ? 2 : 1), at);
+}
+
+function charAfter(line, at) {
+  return at < line.length ? String.fromCodePoint(line.codePointAt(at)) : "";
+}
+
+// A rough guess that works across languages: "code", "comment", "string", or "unclosed"
+// when a plain quote was opened earlier on the line and never closed.
+function whereIs(line, at) {
+  if (/^\s*(\*|--)\s/.test(line)) return "comment";
+  let quote = "";
+  for (let i = Math.max(0, at - 2000); i < at; i++) {
+    const c = line[i];
+    if (quote) {
+      if (c === "\\") i++;
+      else if (c === quote) quote = "";
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      const apostrophe = c === "'" && LETTER.test(line[i - 1] || "") && LETTER.test(line[i + 1] || "");
+      if (!apostrophe) quote = c;
+    } else if (c === "#" && /^\s?$/.test(line[i - 1] || "") && /[\s!]/.test(line[i + 1] || "")) {
+      return "comment";
+    } else if (c === "/" && /[/*]/.test(line[i + 1] || "") && line[i - 1] !== ":") {
+      return "comment";
+    } else if (line.startsWith("<!--", i)) {
+      return "comment";
+    }
+  }
+  if (!quote) return "code";
+  return quote === "`" || line.indexOf(quote, at + 1) !== -1 ? "string" : "unclosed";
+}
+
+function inspect(line, at, code, char, isFirst) {
+  const before = charBefore(line, at);
+  const after = charAfter(line, at + char.length);
+  const place = whereIs(line, at);
+  const inText = place === "comment" || place === "string";
+  const unlessText = inText ? CHECK : LIKELY;
+  const hit = (level, name, why, fix) => ({ level, name, why, fix });
+
+  if (char in QUOTES) {
+    const plain = QUOTES[char];
+    const name = plain === '"' ? "a curly double quote" : "a curly single quote";
+    if (plain === "'" && LETTER.test(before) && LETTER.test(after)) {
+      return hit(CHECK, "a curly apostrophe", "Fine in words people read. Code won't accept it as a quote mark.", plain);
+    }
+    return hit(unlessText, name, inText ? "Fine if it's part of words people read. Code won't accept it as a quote mark." : FROM_APPS, plain);
+  }
+  if (char === "\u201a") {
+    return hit(CHECK, "a low quote that looks like a comma", "It could be standing in for a comma or for a quote mark. Pick the one you meant.", null);
+  }
+  if (char === "\u00b4") {
+    return hit(CHECK, "an accent mark that looks like a quote", "It could be standing in for ' or for `. Pick the one you meant.", null);
+  }
+
+  if (DASHES.includes(char)) {
+    // Apps turn -- into one long dash, which breaks command options such as --help.
+    const startsOption = /^\s?$/.test(before) && /[A-Za-z]/.test(after);
+    if (startsOption) {
+      const isWord = /^[A-Za-z]{2}/.test(line.slice(at + 1));
+      const why = "Apps turn typed dashes into one long dash. Commands need the short ones: usually one before a single letter, two before a word.";
+      return hit(unlessText, "a long dash", why, isWord ? "--" : "-");
+    }
+    const looksWritten = char !== "\u2212" && (/\s/.test(before) && /^\s?$/.test(after) || /\d/.test(before) && /\d/.test(after));
+    const why = looksWritten || inText ? "Fine in ordinary writing. In code, a minus sign has to be the short one." : FROM_APPS;
+    return hit(looksWritten ? CHECK : unlessText, char === "\u2212" ? "a maths minus sign" : "a long dash", why, "-");
+  }
+
+  if (char === "\u2026") {
+    const spread = !inText && /[A-Za-z_$[({]/.test(after);
+    return hit(spread ? LIKELY : CHECK, "three dots joined into one character", spread ? FROM_APPS : "Fine in ordinary writing. Code needs three separate dots.", "...");
+  }
+
+  if (char in TWINS) {
+    const [plain, name] = TWINS[char];
+    const greek = char === "\u037e" && /\p{Script=Greek}/u.test(line.replaceAll(char, ""));
+    return hit(greek ? CHECK : unlessText, name, `It looks like ${plain} but the computer reads it as something else.`, plain);
+  }
+
+  if (code >= 0xff01 && code <= 0xff5e || code === 0x3000) {
+    const plain = code === 0x3000 ? " " : String.fromCharCode(code - 0xfee0);
+    const name = code === 0x3000 ? "a wide space" : "a wide version of a normal character";
+    const level = EAST_ASIAN.test(line) ? CHECK : unlessText;
+    return hit(level, name, "Chinese, Japanese and Korean keyboards type these. Fine in that writing, but code needs the normal one.", plain);
+  }
+  if (code >= 0xfb00 && code <= 0xfb06) {
+    return hit(unlessText, "letters joined into one character", "Text copied from a PDF often has these. The computer won't see the separate letters.", char.normalize("NFKC"));
+  }
+  if (code >= 0x1d400 && code <= 0x1d7ff && /^[\x20-\x7e]$/.test(char.normalize("NFKC"))) {
+    return hit(CHECK, "a decorative letter", "It's a styled symbol, and most code won't treat it as the normal letter.", char.normalize("NFKC"));
+  }
+
+  if (code === 0xa0 || code === 0x1680 || code >= 0x2000 && code <= 0x200a || code === 0x202f || code === 0x205f) {
+    return hit(unlessText, "a space that isn't a normal space", "Copying from a website or document often brings these along. It looks like a space, but many languages reject it.", " ");
+  }
+  if (code === 0x200b) {
+    const level = NO_WORD_SPACES.test(line) ? CHECK : LIKELY;
+    return hit(level, "an invisible space with no width", "It takes up no room, so you can't see it, but the computer does.", "");
+  }
+  if (code === 0xfeff) {
+    return isFirst
+      ? hit(CHECK, "an invisible marker at the start of the file", "Some Windows programs add it and many files are fine with it. It can break JSON, shell scripts and config files.", "")
+      : hit(LIKELY, "an invisible marker in the middle of the text", "It belongs only at the very start of a file. Joining files together can leave one behind.", "");
+  }
+  if (code === 0x200c || code === 0x200d) {
+    const joinsEmoji = code === 0x200d && EMOJI_PART.test(before) && EMOJI.test(after);
+    const joinsScript = LETTER.test(before) && !PLAIN_ALPHABETS.test(before);
+    if (joinsEmoji || joinsScript) return null;
+    return hit(LIKELY, "an invisible joining character", "Emoji and some alphabets need it. Here it's joining nothing.", "");
+  }
+  if (code === 0xad) {
+    return hit(unlessText, "an invisible hyphen", "It only shows when a word breaks across lines, but the computer always sees it.", "");
+  }
+  if (code === 0x2060 || code >= 0x2061 && code <= 0x2064 || code === 0x180e || code === 0x034f) {
+    return hit(LIKELY, "an invisible character", "You can't see it, but the computer does.", "");
+  }
+  if (code >= 0x202a && code <= 0x202e || code >= 0x2066 && code <= 0x2069) {
+    const level = RIGHT_TO_LEFT.test(line) ? CHECK : LIKELY;
+    return hit(level, "an invisible character that reorders text", "It can make code look different from what actually runs. If you didn't write this code, find out why it's there before running it.", "");
+  }
+  if (code === 0x200e || code === 0x200f || code === 0x061c) {
+    if (RIGHT_TO_LEFT.test(line)) return null;
+    return hit(LIKELY, "an invisible text direction mark", "It helps with Arabic and Hebrew, but there's none on this line. Windows adds it when you copy a file path from some dialogs.", "");
+  }
+  if (code >= 0xe0000 && code <= 0xe007f) {
+    let i = at;
+    while (/^[\u{e0000}-\u{e007f}]$/u.test(charBefore(line, i))) i -= 2;
+    if (charBefore(line, i) === "\u{1f3f4}") return null;
+    return hit(LIKELY, "hidden text", "These characters are invisible and can carry a secret message. If you didn't write this, be careful with it.", "");
+  }
+  if (code >= 0xfe00 && code <= 0xfe0f || code >= 0xe0100 && code <= 0xe01ef) {
+    const belongs = /[\p{Emoji}\p{Extended_Pictographic}\p{S}]/u.test(before) || EAST_ASIAN.test(before)
+      || LETTER.test(before) && !PLAIN_ALPHABETS.test(before);
+    if (belongs) return null;
+    return hit(LIKELY, "an invisible style character", "It changes how an emoji or symbol looks. Here it isn't attached to one.", "");
+  }
+  if (code === 0x115f || code === 0x1160) {
+    if (/\p{Script=Hangul}/u.test(before + after)) return null;
+    return hit(LIKELY, "an invisible letter", "It counts as a letter, so it can even be a variable name you can't see.", "");
+  }
+  if (code === 0x3164 || code === 0xffa0) {
+    return hit(LIKELY, "an invisible letter", "It counts as a letter, so it can even be a variable name you can't see.", "");
+  }
+  if (code === 0x2800) {
+    if (/[\u2801-\u28ff]/.test(line)) return null;
+    return hit(CHECK, "a blank braille character", "It looks like a space, but the computer doesn't treat it as one.", " ");
+  }
+  if (code === 0x2028 || code === 0x2029 || code === 0x85) {
+    return hit(CHECK, "an unusual line break", "Some programs treat it as a new line and others don't.", "\n");
+  }
+  if (code === 0xfffd) {
+    return hit(CHECK, "a damaged character", "Something here was saved or opened the wrong way and the original is lost. You'll need to retype it.", null);
+  }
+  if (code < 0x20 || code >= 0x7f && code <= 0x9f) {
+    return hit(LIKELY, "an invisible control character", "It's an instruction for old terminals and printers, and it rarely belongs in code.", "");
+  }
+  return null;
+}
+
+// Alphabets the text really uses, so that genuine Russian or Greek isn't reported.
+function alphabetsInUse(text) {
+  const inUse = new Set();
+  for (const alphabet of ["Cyrillic", "Greek"]) {
+    for (const [letter] of text.matchAll(new RegExp(`(?=\\p{L})\\p{Script=${alphabet}}`, "gu"))) {
+      if (!LOOKALIKE.has(letter)) {
+        inUse.add(alphabet);
+        break;
+      }
+    }
+  }
+  return inUse;
+}
+
+function lookalikesIn(line, inUse) {
+  const hits = new Map();
+  for (const match of line.matchAll(/[\p{L}\p{M}\p{N}_]+/gu)) {
+    const letters = [...match[0]];
+    const suspects = letters.filter((c) => LOOKALIKE.has(c));
+    if (!suspects.length) continue;
+    const hasEnglish = /[A-Za-z]/.test(match[0]);
+    const hasOther = letters.some((c) => c > "\x7f" && !LOOKALIKE.has(c));
+    if (!hasEnglish && (hasOther || suspects.some((c) => inUse.has(LOOKALIKE.get(c).alphabet)))) continue;
+
+    let at = match.index;
+    for (const letter of letters) {
+      const twin = LOOKALIKE.get(letter);
+      if (twin) {
+        const article = twin.alphabet === "phonetic" ? "a phonetic" : `a ${twin.alphabet}`;
+        hits.set(at, {
+          level: hasEnglish && !hasOther ? LIKELY : CHECK,
+          name: `${article} letter that looks like ${twin.english}`,
+          why: hasEnglish
+            ? "It's mixed in with English letters, so this name won't match the same name typed normally."
+            : "Fine if you meant to use that alphabet. Otherwise it won't match the English letter.",
+          fix: twin.english,
+        });
+      }
+      at += letter.length;
+    }
+  }
+  return hits;
+}
+
+function scan(text) {
+  const found = [];
+  const inUse = alphabetsInUse(text);
+  let start = 0;
+  text.split("\n").forEach((line, n) => {
+    if (!/^[\t\r\x20-\x7e]*$/.test(line)) {
+      const letters = lookalikesIn(line, inUse);
+      for (let at = 0; at < line.length;) {
+        const code = line.codePointAt(at);
+        const char = String.fromCodePoint(code);
+        const ordinary = code >= 0x20 && code < 0x7f || code === 9 || code === 13;
+        const hit = ordinary ? null : letters.get(at) || inspect(line, at, code, char, start + at === 0);
+        if (hit) {
+          const last = found[found.length - 1];
+          const index = start + at;
+          if (last && last.code === code && last.index + last.length === index && last.fix === hit.fix && last.level === hit.level) {
+            last.length += char.length;
+            last.count++;
+          } else {
+            found.push({ ...hit, code, index, length: char.length, count: 1, line: n + 1, at, lineText: line, apply: hit.level === LIKELY && hit.fix !== null });
+          }
+        }
+        at += char.length;
+      }
+    }
+    start += line.length + 1;
+  });
+  return found;
+}
+
+function applyFixes(text, hits) {
+  let result = "";
+  let from = 0;
+  for (const hit of hits) {
+    if (!hit.apply || hit.fix === null) continue;
+    result += text.slice(from, hit.index) + hit.fix.repeat(hit.count);
+    from = hit.index + hit.length;
+  }
+  return result + text.slice(from);
+}
+
+// ---- The page ----
+
+const $ = (id) => document.getElementById(id);
+const source = $("source");
+let hits = [];
+
+function make(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const showUnseen = (text) => text.replace(new RegExp(UNSEEN.source, "gu"), (c) => (c === "\t" ? c : "\u00b7"));
+
+function adviceFor(hit) {
+  const p = make("p");
+  if (hit.fix === null) p.append("I can't pick the right replacement for you.");
+  else if (hit.fix === "") p.append("What to do: delete it.");
+  else if (hit.fix === " ") p.append("What to do: replace it with a normal space.");
+  else if (hit.fix === "\n") p.append("What to do: replace it with a normal line break.");
+  else p.append("Type this instead: ", make("code", hit.fix));
+  return p;
+}
+
+function cardFor(hit) {
+  const card = make("div", "", `hit ${hit.level}`);
+  card.append(make("div", hit.level === LIKELY ? "Very likely a problem" : "Not sure, worth a look", "level"));
+
+  const times = hit.count > 1 ? `, ${hit.count} in a row` : "";
+  card.append(make("div", `Line ${hit.line}, character ${hit.at + 1}: ${hit.name}${times}`));
+
+  const end = hit.at + hit.length;
+  const from = Math.max(0, hit.at - 40);
+  const char = String.fromCodePoint(hit.code);
+  const pre = make("pre");
+  pre.append(
+    (from ? "..." : "") + showUnseen(hit.lineText.slice(from, hit.at)),
+    make("mark", UNSEEN.test(char) ? "hidden here" : hit.lineText.slice(hit.at, end)),
+    showUnseen(hit.lineText.slice(end, end + 40)) + (hit.lineText.length > end + 40 ? "..." : ""),
+  );
+  card.append(pre, make("p", hit.why), adviceFor(hit));
+
+  const row = make("div", "", "row");
+  const show = make("button", "Show me");
+  show.type = "button";
+  show.addEventListener("click", () => {
+    source.focus();
+    source.setSelectionRange(hit.index, hit.index + hit.length);
+    source.scrollTop = (hit.line - 1) * 20 - source.clientHeight / 2;
+  });
+  row.append(show);
+  if (hit.fix !== null) {
+    const label = make("label");
+    const box = make("input");
+    box.type = "checkbox";
+    box.checked = hit.apply;
+    box.addEventListener("change", () => {
+      hit.apply = box.checked;
+      showFixed();
+    });
+    label.append(box, "Fix this in the copy below");
+    row.append(label);
+  }
+  card.append(row);
+  return card;
+}
+
+function showFixed() {
+  const fixes = hits.filter((hit) => hit.apply).length;
+  $("fixed").hidden = !hits.some((hit) => hit.fix !== null);
+  $("fixedNote").textContent = fixes
+    ? `${plural(fixes, "fix", "fixes")} made here, and nothing else touched. Your original above is unchanged.`
+    : "No fixes ticked yet, so this is the same as your original.";
+  $("copy").value = applyFixes(source.value, hits);
+  $("copied").textContent = "";
+}
+
+function check() {
+  const text = source.value;
+  hits = scan(text);
+  const likely = hits.filter((hit) => hit.level === LIKELY).length;
+  const unsure = hits.length - likely;
+
+  if (!text) {
+    $("summary").textContent = "";
+    $("detail").textContent = "";
+  } else if (!hits.length) {
+    $("summary").textContent = "Nothing hiding here.";
+    $("detail").textContent = "I found no lookalike or invisible characters that I know of. The bug may be something else, which this page doesn't check.";
+  } else {
+    const parts = [];
+    if (likely) parts.push(`${plural(likely, "likely problem", "likely problems")}`);
+    if (unsure) parts.push(`${unsure} I'm not sure about`);
+    $("summary").textContent = `Found ${parts.join(", and ")}.`;
+    $("detail").textContent = hits.length > MOST_SHOWN ? `Showing the first ${MOST_SHOWN}. The fixed copy covers all the likely ones.` : "";
+  }
+  $("hits").replaceChildren(...hits.slice(0, MOST_SHOWN).map(cardFor));
+  showFixed();
+}
+
+function decode(bytes) {
+  const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "";
+  if (utf16) return new TextDecoder(utf16).decode(bytes);
+  if (bytes.includes(0)) return null;
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
+}
+
+function refuse(message) {
+  source.value = "";
+  check();
+  $("summary").textContent = message;
+}
+
+async function load(file) {
+  if (!file) return;
+  if (file.size > BIGGEST_FILE) return refuse("That file is over 2 MB. Paste just the part that's giving you trouble.");
+  let text;
+  try {
+    text = decode(new Uint8Array(await file.arrayBuffer()));
+  } catch {
+    return refuse("I couldn't read that file.");
+  }
+  if (text === null) return refuse("That doesn't look like a text file.");
+  source.value = text;
+  check();
+}
+
+let waiting;
+source.addEventListener("input", () => {
+  clearTimeout(waiting);
+  waiting = setTimeout(check, 150);
+});
+$("open").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", (event) => {
+  load(event.target.files[0]);
+  event.target.value = "";
+});
+document.addEventListener("dragover", (event) => event.preventDefault());
+document.addEventListener("drop", (event) => {
+  if (!event.dataTransfer.files.length) return;
+  event.preventDefault();
+  load(event.dataTransfer.files[0]);
+});
+$("example").addEventListener("click", () => {
+  source.value = [
+    "print(\u201chello\u201d)",
+    "total\u00a0= price * 2",
+    "us\u0435r = \"sam\"",
+    "git commit \u2013m \"first\"",
+    "if ready\u200b:",
+    "note = \"don\u2019t worry, this one is fine\"",
+  ].join("\n");
+  check();
+});
+$("clear").addEventListener("click", () => {
+  source.value = "";
+  check();
+  source.focus();
+});
+$("copyButton").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("copy").value);
+    $("copied").textContent = "Copied.";
+  } catch {
+    $("copy").focus();
+    $("copy").select();
+    $("copied").textContent = "Selected. Press Ctrl+C to copy.";
+  }
+});
+</script>
+</body>
+</html>
